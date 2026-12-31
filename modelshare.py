@@ -8,6 +8,7 @@
 """
 import argparse
 import hashlib
+import json
 import os
 import time
 import warnings
@@ -115,17 +116,44 @@ def remember(path, sha256=None):
     links.mkdir(parents=True, exist_ok=True)
     torrents.mkdir(parents=True, exist_ok=True)
 
+    # Every path hashed so far, including copies that no link points to.
+    index_file = CACHE / "hashes.json"
+    index = json.loads(index_file.read_text()) if index_file.exists() else {}
+    stat = path.stat()
+    stamp = [stat.st_size, stat.st_mtime_ns]
+
+    def save(sha256):
+        index[str(path)] = [*stamp, sha256]
+        index_file.write_text(json.dumps(index, indent=1))
+
+    def point_link(sha256):
+        link = links / sha256
+        link.unlink(missing_ok=True)
+        link.symlink_to(path)
+        return link
+
+    entry = index.get(str(path))
+    if entry and entry[:2] == stamp:
+        torrent = torrents / f"{entry[2]}.torrent"
+        if torrent.is_file():
+            # If the linked copy is gone or changed, link this one instead.
+            if not is_current(links / entry[2], torrent):
+                point_link(entry[2])
+                torrent.touch()
+            return
+
+    # A link from before hashes.json existed.
     for link in links.iterdir():
         if link.resolve() == path and is_current(link, torrents / f"{link.name}.torrent"):
+            save(link.name)
             return
 
     print(f"Hashing {path.name}...")
     sha256 = sha256 or sha256_file(path)
-    link = links / sha256
-    link.unlink(missing_ok=True)
-    link.symlink_to(path)
+    point_link(sha256)
     # The torrent names the file after its hash, which is the link's name.
     (torrents / f"{sha256}.torrent").write_bytes(make_torrent(links, sha256))
+    save(sha256)
 
 
 def find_models(folder):
