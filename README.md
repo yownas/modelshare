@@ -13,5 +13,5 @@ python modelshare.py seed                       # seed everything added before
 
 Client:
 ```
-python modelshare.py get <sha256> [-o output-folder]
+python modelshare.py get <sha256> [filename] [-o output-folder]
 ```
