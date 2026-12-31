@@ -128,9 +128,25 @@ def remember(path, sha256=None):
     (torrents / f"{sha256}.torrent").write_bytes(make_torrent(links, sha256))
 
 
+def find_models(folder):
+    """All .safetensors files below folder, including in symlinked subfolders."""
+    seen = set()
+    for root, dirs, files in os.walk(folder, followlinks=True):
+        real = os.path.realpath(root)
+        if real in seen:  # guards against symlink loops
+            dirs.clear()
+            continue
+        seen.add(real)
+        dirs.sort()
+        for name in sorted(files):
+            file = Path(root) / name
+            if name.endswith(".safetensors") and file.is_file():
+                yield file
+
+
 def seed(paths):
     for path in map(Path, paths):
-        for file in sorted(path.rglob("*.safetensors")) if path.is_dir() else [path]:
+        for file in find_models(path) if path.is_dir() else [path]:
             remember(file)
 
     session = new_session()
