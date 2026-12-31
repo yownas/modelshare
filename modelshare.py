@@ -2,13 +2,13 @@
 """Share model files knowing only their SHA-256.
 
     pip install libtorrent pynacl
-    python modelshare.py seed model.safetensors
+    python modelshare.py seed [<file|folder> ...]   # add and seed
+    python modelshare.py seed                             # seed everything added before
     python modelshare.py get <sha256> [-o output-folder]
 """
 import argparse
 import hashlib
 import os
-import shutil
 import time
 import warnings
 from pathlib import Path
@@ -50,7 +50,7 @@ def make_torrent(folder, name):
     files.add_file(name, (folder / name).stat().st_size)
     creator = lt.create_torrent(files, PIECE_SIZE, lt.create_torrent.v2_only)
     lt.set_piece_hashes(creator, str(folder))
-    return lt.torrent_info(lt.bencode(creator.generate()))
+    return lt.bencode(creator.generate())
 
 
 def new_session(extra=None):
@@ -100,45 +100,77 @@ def lookup(session, sha256, timeout=120):
     raise SystemExit("Nobody is sharing this file.")
 
 
-def seed(path):
-    path = Path(path).resolve()
-    print("Hashing...")
-    sha256 = sha256_file(path)
+def is_current(link, torrent):
+    """True if the file still exists and hasn't changed since we hashed it."""
+    if not link.is_file() or not torrent.is_file():
+        return False
+    size = lt.torrent_info(str(torrent)).files().file_size(0)
+    return link.stat().st_size == size and link.stat().st_mtime <= torrent.stat().st_mtime
 
-    # The torrent names the file after its hash, so link it under that name.
-    folder = CACHE / "seed"
-    folder.mkdir(parents=True, exist_ok=True)
-    link = folder / sha256
+
+def remember(path, sha256=None):
+    """Save a link to the file and its .torrent, so later runs can skip hashing."""
+    path = Path(path).resolve()
+    links, torrents = CACHE / "seed", CACHE / "torrents"
+    links.mkdir(parents=True, exist_ok=True)
+    torrents.mkdir(parents=True, exist_ok=True)
+
+    for link in links.iterdir():
+        if link.resolve() == path and is_current(link, torrents / f"{link.name}.torrent"):
+            return
+
+    print(f"Hashing {path.name}...")
+    sha256 = sha256 or sha256_file(path)
+    link = links / sha256
     link.unlink(missing_ok=True)
     link.symlink_to(path)
+    # The torrent names the file after its hash, which is the link's name.
+    (torrents / f"{sha256}.torrent").write_bytes(make_torrent(links, sha256))
 
-    info = make_torrent(folder, sha256)
-    infohash = bytes.fromhex(str(info.info_hashes().v2))
+
+def seed(paths):
+    for path in map(Path, paths):
+        for file in sorted(path.rglob("*.safetensors")) if path.is_dir() else [path]:
+            remember(file)
 
     session = new_session()
-    params = lt.add_torrent_params()
-    params.ti = info
-    params.save_path = str(folder)
-    params.flags |= lt.torrent_flags.seed_mode
-    params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
-    handle = session.add_torrent(params)
+    models = {}  # sha256 -> (handle, infohash)
+    for torrent in sorted((CACHE / "torrents").glob("*.torrent")):
+        sha256 = torrent.stem
+        link = CACHE / "seed" / sha256
+        if not is_current(link, torrent):
+            print(f"Skipping {link.resolve()}: missing or changed")
+            continue
+        params = lt.add_torrent_params()
+        params.ti = lt.torrent_info(str(torrent))
+        params.save_path = str(link.parent)
+        params.flags |= lt.torrent_flags.seed_mode
+        params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
+        handle = session.add_torrent(params)
+        infohash = bytes.fromhex(str(params.ti.info_hashes().v2))
+        models[sha256] = (handle, infohash)
+        print(f"{sha256}  {link.resolve().name}")
+    if not models:
+        raise SystemExit("Nothing to seed. Add a file or folder: seed <path>")
 
-    print(f"SHA-256:  {sha256}")
-    print(f"Infohash: {infohash.hex()}")
     wait_for_dht(session)
-
     published_at = 0
+    stored = set()
     while True:
         if time.time() - published_at > REPUBLISH_SECONDS:
-            publish(session, sha256, infohash)
-            handle.force_dht_announce()
+            stored.clear()
+            for sha256, (handle, infohash) in models.items():
+                publish(session, sha256, infohash)
+                handle.force_dht_announce()
             published_at = time.time()
         session.wait_for_alert(1000)
         for alert in session.pop_alerts():
-            if isinstance(alert, lt.dht_put_alert):
-                print(f"\nRecord stored on {alert.num_success} DHT nodes")
-        status = handle.status()
-        print(f"\rpeers: {status.num_peers}  up: {status.upload_rate // 1024} KiB/s   ",
+            if isinstance(alert, lt.dht_put_alert) and alert.num_success:
+                stored.add(bytes(alert.public_key))
+        status = [handle.status() for handle, _ in models.values()]
+        print(f"\rpublished: {len(stored)}/{len(models)}  "
+              f"peers: {sum(s.num_peers for s in status)}  "
+              f"up: {sum(s.upload_rate for s in status) // 1024} KiB/s   ",
               end="", flush=True)
 
 
@@ -153,10 +185,14 @@ def get(sha256, output):
     infohash = lookup(session, sha256)
     print(f"Infohash: {infohash.hex()}")
 
-    folder = CACHE / "download" / sha256
+    folder = Path(output).resolve()
     folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{sha256}.safetensors"
+    part = folder / f"{target.name}.part"
     params = lt.parse_magnet_uri(f"magnet:?xt=urn:btmh:1220{infohash.hex()}")
     params.save_path = str(folder)
+    # Keep the .part suffix until the file is complete and verified.
+    params.renamed_files = {0: part.name}
     params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
     handle = session.add_torrent(params)
 
@@ -167,7 +203,7 @@ def get(sha256, output):
             raise SystemExit(f"\nTorrent error: {status.errc.message()}")
         if not checked and status.has_metadata:
             # The record could be forged: refuse anything but the expected layout.
-            files = handle.torrent_file().files()
+            files = handle.torrent_file().files()  # original names
             # libtorrent may add padding entries; only look at real files.
             names = [files.file_path(i) for i in range(files.num_files())
                      if not files.file_flags(i) & lt.file_storage.flag_pad_file]
@@ -185,27 +221,25 @@ def get(sha256, output):
     del session
 
     print("\nVerifying...")
-    downloaded = folder / sha256
-    if sha256_file(downloaded) != sha256:
-        downloaded.unlink()
+    if sha256_file(part) != sha256:
+        part.unlink()
         raise SystemExit("Hash mismatch, file deleted.")
-    target = Path(output) / f"{sha256}.safetensors"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(downloaded, target)
+    part.replace(target)
+    remember(target, sha256)
     print(f"Saved to {target}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("seed").add_argument("file")
+    commands.add_parser("seed").add_argument("paths", nargs="*")
     get_parser = commands.add_parser("get")
     get_parser.add_argument("sha256")
     get_parser.add_argument("-o", "--output", default=".")
     args = parser.parse_args()
     try:
         if args.command == "seed":
-            seed(args.file)
+            seed(args.paths)
         else:
             get(args.sha256, args.output)
     except KeyboardInterrupt:
