@@ -93,6 +93,14 @@ class Node:
             handle = self.session.add_torrent(params)
             self._seeds[model.sha256] = _Seed(model, handle, infohash_of(params.ti))
 
+    def unshare(self, sha256):
+        """Stop seeding a model, also after a restart."""
+        with self._lock:
+            seed = self._seeds.pop(sha256, None)
+            if seed:
+                self.session.remove_torrent(seed.handle)
+        self.library.remove(sha256)
+
     def seed_library(self):
         """Seed everything in the library. Returns the models."""
         models = list(self.library.models())

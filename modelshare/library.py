@@ -69,9 +69,19 @@ class Library:
         model = self._model(sha256)
         return model if _is_current(model.link, model.torrent) else None
 
+    def remove(self, sha256):
+        """Stop sharing a file. The file itself is not touched.
+
+        The torrent is kept, so that adding the file again needs no hashing.
+        """
+        with self._lock:
+            self._model(sha256).link.unlink(missing_ok=True)
+
     def models(self):
         """All models that can be seeded."""
         for torrent in sorted(self._torrents.glob("*.torrent")):
+            if not self._model(torrent.stem).link.is_symlink():
+                continue  # removed by the user
             model = self.get(torrent.stem)
             if model:
                 yield model
