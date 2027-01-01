@@ -120,10 +120,13 @@ def remember(path, sha256=None):
     index_file = CACHE / "hashes.json"
     index = json.loads(index_file.read_text()) if index_file.exists() else {}
     stat = path.stat()
-    stamp = [stat.st_size, stat.st_mtime_ns]
+    stamp = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+    # Convert entries saved in the old [size, mtime_ns, sha256] form.
+    index = {name: dict(zip(("size", "mtime_ns", "sha256"), e)) if isinstance(e, list) else e
+             for name, e in index.items()}
 
     def save(sha256):
-        index[str(path)] = [*stamp, sha256]
+        index[str(path)] = {**stamp, "sha256": sha256}
         index_file.write_text(json.dumps(index, indent=1))
 
     def point_link(sha256):
@@ -133,13 +136,14 @@ def remember(path, sha256=None):
         return link
 
     entry = index.get(str(path))
-    if entry and entry[:2] == stamp:
-        torrent = torrents / f"{entry[2]}.torrent"
+    if entry and all(entry[key] == value for key, value in stamp.items()):
+        torrent = torrents / f"{entry['sha256']}.torrent"
         if torrent.is_file():
             # If the linked copy is gone or changed, link this one instead.
-            if not is_current(links / entry[2], torrent):
-                point_link(entry[2])
+            if not is_current(links / entry["sha256"], torrent):
+                point_link(entry["sha256"])
                 torrent.touch()
+            save(entry["sha256"])
             return
 
     # A link from before hashes.json existed.
