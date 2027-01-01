@@ -24,8 +24,17 @@ class Progress:
     bytes_per_second: int
 
 
+@dataclass(frozen=True)
+class Share:
+    model: Model
+    published: bool
+    peers: int
+    upload_bytes_per_second: int
+
+
 @dataclass
 class _Seed:
+    model: Model
     handle: object
     infohash: bytes
     published_at: float = 0
@@ -82,7 +91,7 @@ class Node:
             params.flags |= lt.torrent_flags.seed_mode
             params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
             handle = self.session.add_torrent(params)
-            self._seeds[model.sha256] = _Seed(handle, infohash_of(params.ti))
+            self._seeds[model.sha256] = _Seed(model, handle, infohash_of(params.ti))
 
     def seed_library(self):
         """Seed everything in the library. Returns the models."""
@@ -98,6 +107,16 @@ class Node:
         states = [seed.handle.status() for seed in seeds]
         return (sum(seed.stored for seed in seeds), len(seeds),
                 sum(s.num_peers for s in states), sum(s.upload_rate for s in states))
+
+    def shares(self):
+        """The state of every seeded model."""
+        with self._lock:
+            seeds = list(self._seeds.values())
+        result = []
+        for seed in seeds:
+            state = seed.handle.status()
+            result.append(Share(seed.model, seed.stored, state.num_peers, state.upload_rate))
+        return result
 
     # Downloading
 

@@ -8,7 +8,8 @@
 """
 from .errors import Cancelled, ModelShareError, NotFound
 from .library import Library, Model, find_models, sha256_file
-from .node import Node, Progress
+from .node import Node, Progress, Share
+from .protocol import check_sha256
 
 __all__ = ["Cancelled", "Library", "Model", "ModelShareError", "Node",
-           "NotFound", "Progress", "find_models", "sha256_file"]
+           "NotFound", "Progress", "Share", "check_sha256", "find_models", "sha256_file"]
