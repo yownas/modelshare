@@ -8,5 +8,8 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["libtorrent", "pynacl"]
 
+[project.optional-dependencies]
+webui = ["gradio"]
+
 [tool.setuptools]
 packages = ["modelshare"]

@@ -2,7 +2,8 @@ Share model files knowing only their SHA-256.
 
 Setup:
 ```
-pip install libtorrent pynacl
+uv pip install -e ".[webui]"    # with the web UI
+uv pip install -e .             # library and command line only
 ```
 
 Server:
